@@ -10,8 +10,11 @@ CREATE TABLE IF NOT EXISTS QueryRuns (
     current_schema VARCHAR(100) DEFAULT 'default',
     duration_ms FLOAT NULL,
     total_elapsed_ms FLOAT NULL,
-    status ENUM('FAST', 'SLOW') NOT NULL,
+    status ENUM('FAST', 'SLOW', 'ERROR', 'UNAVAILABLE') NOT NULL,
     timestamp DATETIME NOT NULL,
+    telemetry_event_id VARCHAR(64) NULL,
+    is_utc TINYINT(1) NOT NULL DEFAULT 0,
+    UNIQUE INDEX idx_queryruns_telemetry_event (telemetry_event_id),
     INDEX idx_status_time (status, timestamp),
     INDEX idx_duration (duration_ms DESC)
 ) ENGINE=InnoDB;
@@ -79,6 +82,37 @@ def init_db():
                 cursor.execute("""
                     CREATE INDEX idx_queryruns_timestamp
                     ON QueryRuns(timestamp)
+                """)
+
+            # Track whether naive DATETIME timestamps are stored in UTC.
+            cursor.execute(
+                "SHOW COLUMNS FROM QueryRuns LIKE 'is_utc'"
+            )
+            if cursor.fetchone() is None:
+                cursor.execute("""
+                    ALTER TABLE QueryRuns
+                    ADD COLUMN is_utc TINYINT(1) NOT NULL DEFAULT 0
+                """)
+
+            # Ensure telemetry_event_id exists for idempotent SDK batch ingestion.
+            cursor.execute(
+                "SHOW COLUMNS FROM QueryRuns LIKE 'telemetry_event_id'"
+            )
+            if cursor.fetchone() is None:
+                cursor.execute("""
+                    ALTER TABLE QueryRuns
+                    ADD COLUMN telemetry_event_id VARCHAR(64) NULL
+                """)
+
+            cursor.execute("""
+                SHOW INDEX FROM QueryRuns
+                WHERE Column_name = 'telemetry_event_id'
+                  AND Non_unique = 0
+            """)
+            if cursor.fetchone() is None:
+                cursor.execute("""
+                    CREATE UNIQUE INDEX idx_queryruns_telemetry_event
+                    ON QueryRuns(telemetry_event_id)
                 """)
 
             try:

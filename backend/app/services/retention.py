@@ -26,7 +26,7 @@ def cleanup_expired_records() -> int:
                     """
                     DELETE FROM QueryRuns
                     WHERE timestamp < DATE_SUB(
-                        NOW(), INTERVAL %s DAY
+                        UTC_TIMESTAMP(), INTERVAL %s DAY
                     )
                     ORDER BY timestamp ASC
                     LIMIT %s

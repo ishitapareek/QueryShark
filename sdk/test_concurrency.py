@@ -14,10 +14,18 @@ WORKERS = 10
 QUERIES_PER_WORKER = 1000
 EXPECTED_QUERIES = WORKERS * (QUERIES_PER_WORKER + 1)
 
+MYSQL_PASSWORD = os.getenv("MYSQL_PASSWORD")
+if not MYSQL_PASSWORD:
+    raise RuntimeError(
+        "MYSQL_PASSWORD environment variable is required. "
+        "Set MYSQL_PASSWORD (for example: $env:MYSQL_PASSWORD='your_password') "
+        "before running test_concurrency.py."
+    )
+
 DB_CONFIG = {
     "host": os.getenv("MYSQL_HOST", "localhost"),
     "user": os.getenv("MYSQL_USER", "root"),
-    "password": os.getenv("MYSQL_PASSWORD", "admin"),
+    "password": MYSQL_PASSWORD,
     "database": os.getenv("MYSQL_DATABASE", "queryshark")
 }
 

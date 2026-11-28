@@ -54,6 +54,7 @@ class QuerySharkClient:
 
         self._closed = False
         self._lock = threading.Lock()
+        self._session = requests.Session()
 
         self._writer_stop = threading.Event()
         self._delivery_stop = threading.Event()
@@ -188,13 +189,26 @@ class QuerySharkClient:
 
                 if pending:
                     # SQLite may be at capacity. The delivery worker
-                    # should free space; retain these records meanwhile.
+                    # should free space; retain these records meanwhile,
+                    # unless we are shutting down.
+                    if self._writer_stop.is_set():
+                        logger.warning(
+                            "Dropping %s buffered records during shutdown "
+                            "because SQLite queue is at capacity.",
+                            len(pending),
+                        )
+                        for _ in range(len(pending)):
+                            self._buffer.task_done()
+                        pending.clear()
+                        break
                     time.sleep(0.1)
 
             except Exception:
                 logger.exception(
                     "Could not persist telemetry batch. Retrying."
                 )
+                if self._writer_stop.is_set():
+                    break
                 time.sleep(0.5)
 
         logger.info("QueryShark storage writer stopped.")
@@ -215,7 +229,7 @@ class QuerySharkClient:
                 return False
 
             try:
-                response = requests.post(
+                response = self._session.post(
                     self.telemetry_url,
                     json=payload,
                     timeout=self.request_timeout
@@ -337,6 +351,7 @@ class QuerySharkClient:
 
         self._delivery_stop.set()
         self._worker.join(timeout=5)
+        self._session.close()
 
         logger.info(
             "QueryShark stopped. SQLite pending: %s; memory buffered: %s",

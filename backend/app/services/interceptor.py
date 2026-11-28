@@ -1,6 +1,6 @@
 import time
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Dict, Any, List, Tuple, Optional
 from mysql.connector import Error
 from app.core.config import settings
@@ -253,7 +253,10 @@ class QueryInterceptorService:
                 "status": st_status,
                 "rows_affected": rows,
                 "error": error,
-                "timestamp": record.get("timestamp", datetime.now()),
+                "timestamp": record.get(
+                    "timestamp",
+                    datetime.now(timezone.utc).replace(tzinfo=None),
+                ),
                 "queryID": record.get("queryID"),
                 "rank": 0
             }
@@ -326,7 +329,7 @@ class QueryInterceptorService:
         total_elapsed_ms: Optional[float],
         status: str
     ) -> dict:
-        now = datetime.now()
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
         record_id = -1
 
         try:
@@ -340,9 +343,10 @@ class QueryInterceptorService:
                         duration_ms,
                         total_elapsed_ms,
                         status,
-                        timestamp
+                        timestamp,
+                        is_utc
                     )
-                    VALUES (%s, %s, %s, %s, %s, %s)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s)
                 """
 
                 cursor.execute(
@@ -353,7 +357,8 @@ class QueryInterceptorService:
                         duration_ms,
                         total_elapsed_ms,
                         status,
-                        now
+                        now,
+                        1
                     )
                 )
 

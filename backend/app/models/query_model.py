@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, List, Optional, Literal
 from pydantic import BaseModel, Field, ConfigDict
@@ -55,7 +55,9 @@ class BatchStatementResult(BaseModel):
     status: str
     rows_affected: int = 0
     error: Optional[str] = Field(default=None, description="Error message if execution failed")
-    timestamp: datetime = Field(default_factory=datetime.now)
+    timestamp: datetime = Field(
+        default_factory=lambda: datetime.now(timezone.utc).replace(tzinfo=None)
+    )
     queryID: Optional[int] = None
 
 class BatchExecutionSummary(BaseModel):
