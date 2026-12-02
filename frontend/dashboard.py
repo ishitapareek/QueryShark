@@ -1,10 +1,33 @@
-import streamlit as st
-import requests
+import os
+from pathlib import Path
+
 import pandas as pd
 import plotly.express as px
-from typing import Dict, Any, List
+import requests
+import streamlit as st
 
-API_BASE_URL = "http://localhost:8000/api/v1"
+
+def _load_api_base_url() -> str:
+    env_url = os.getenv("QUERYSHARK_API_URL")
+    if env_url:
+        return env_url.rstrip("/")
+
+    root_env = Path(__file__).resolve().parents[1] / ".env"
+    if root_env.is_file():
+        for raw_line in root_env.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            if key.strip() == "QUERYSHARK_API_URL":
+                cleaned = value.strip().strip('"').strip("'")
+                if cleaned:
+                    return cleaned.rstrip("/")
+
+    return "http://localhost:8000/api/v1"
+
+
+API_BASE_URL = _load_api_base_url()
 
 st.set_page_config(
     page_title="QueryShark — Database Performance & Bottleneck Engine",
@@ -40,35 +63,6 @@ st.markdown("""
 st.title("QueryShark — Query Performance & Profiling Engine")
 st.caption("Real-time database query telemetry, SLA threshold monitoring, and multi-query batch ranking")
 
-# Sidebar Controls
-# st.sidebar.header("Global Settings & Filters")
-
-# sidebar_status_filter = st.sidebar.selectbox(
-#     "Filter History by Status",
-#     ["ALL", "SLOW", "FAST"],
-#     key = "sidebar_status_filter"
-# )
-
-# sidebar_history_rank = st.sidebar.selectbox(
-#     "Rank History By",
-#     [
-#         ("Slowest First (Latency)", "duration_desc"),
-#         ("Fastest First", "duration_asc"),
-#         ("Most Recent First", "timestamp_desc"),
-#         ("Oldest First", "timestamp_asc"),
-#         ("Status (Slow First)", "status")
-#     ],
-#     format_func = lambda x: x[0],
-#     key = "sidebar_history_rank"
-# )[1]
-
-# limit = st.sidebar.slider(
-#     "Query Fetch Limit",
-#     10, 500, 100,
-#     key = "sidebar_query_fetch_limit"
-# )
-
-# st.sidebar.divider()
 st.sidebar.info("**Slow Threshold:** Queries exceeding **100ms**"
                 "are automatically flagged as **SLOW**."
 )
@@ -456,7 +450,7 @@ with tab3:
     if end_date:
         params["end_date"] = f"{end_date.isoformat()} 23:59:59"
 
-    if apply_filters:
+    if apply_filters or st.session_state["history_records"] is None:
         try:
             res = requests.get(
                 f"{API_BASE_URL}/queries/",
@@ -479,6 +473,12 @@ with tab3:
 
     if history_records:
         df_history = pd.DataFrame(history_records)
+        if "timestamp" in df_history.columns:
+            df_history["timestamp"] = (
+                pd.to_datetime(df_history["timestamp"], format="ISO8601", utc=True)
+                .dt.tz_convert("Asia/Kolkata")
+                .dt.tz_localize(None)
+            )
 
         def highlight_status(val):
             if val == "SLOW":
@@ -515,20 +515,12 @@ with tab3:
 
         st.plotly_chart(fig_hist, use_container_width = True)
 
-        # try:
-            # csv_res = requests.get(f"{API_BASE_URL}/export/csv", timeout=5)
-            # if csv_res.status_code == 200:
-
         st.download_button(
             label = "Download Historical Report (CSV)",
             data = df_history.to_csv(index = False).encode("utf-8"),
-            # data = csv_res.content,
             file_name = "queryshark_telemetry_report.csv",
             mime = "text/csv"
         )
-
-        # except Exception:
-        #     st.button("Download Historical Report (CSV)", disabled = True)
 
     elif history_records is not None:
         st.info("No query logs matching the applied filters.")
@@ -540,13 +532,26 @@ with tab3:
 # TAB 4: Top Slow Queries (Hall of Shame)
 # -------------------------------------------------------------
 with tab4:
-    st.subheader("Slow Query Bottlenecks (Top 10 Latency Outliers)")
+    st.subheader("Slow Query Bottlenecks (Latency Outliers)")
     st.write("Identifies top queries that consistently violated the 100ms performance threshold.")
 
+    slow_limit = st.selectbox(
+        "Show Top Slow Queries",
+        [10, 25, 50, 100, 200],
+        index=0,
+        key="slow_limit"
+    )
+
     try:
-        slow_res = requests.get(f"{API_BASE_URL}/queries/slow?limit=10", timeout=5)
+        slow_res = requests.get(f"{API_BASE_URL}/queries/slow", params={"limit": slow_limit}, timeout=5)
         if slow_res.status_code == 200 and slow_res.json():
             df_slow = pd.DataFrame(slow_res.json())
+            if "timestamp" in df_slow.columns:
+                df_slow["timestamp"] = (
+                    pd.to_datetime(df_slow["timestamp"], format="ISO8601", utc=True)
+                    .dt.tz_convert("Asia/Kolkata")
+                    .dt.strftime("%Y-%m-%d %H:%M:%S IST")
+                )
             
             # Bar chart
             fig_slow = px.bar(

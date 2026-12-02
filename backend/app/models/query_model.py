@@ -1,6 +1,6 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, List, Optional
+from typing import Any, List, Optional, Literal
 from pydantic import BaseModel, Field, ConfigDict
 
 class QueryRankingOption(str, Enum):
@@ -55,7 +55,9 @@ class BatchStatementResult(BaseModel):
     status: str
     rows_affected: int = 0
     error: Optional[str] = Field(default=None, description="Error message if execution failed")
-    timestamp: datetime = Field(default_factory=datetime.now)
+    timestamp: datetime = Field(
+        default_factory=lambda: datetime.now(timezone.utc).replace(tzinfo=None)
+    )
     queryID: Optional[int] = None
 
 class BatchExecutionSummary(BaseModel):
@@ -98,3 +100,19 @@ class QuerySummaryStats(BaseModel):
     fast_queries: int
     avg_duration_ms: float
     slow_percentage: float
+
+
+class TelemetryIngestRequest(BaseModel):
+    """Telemetry received from an external QueryShark SDK."""
+    event_id: Optional[str] = None
+    sql_text: str
+    current_schema: str = "default"
+    duration_ms: Optional[float] = None
+    total_elapsed_ms: Optional[float] = None
+    status: Literal["FAST", "SLOW", "ERROR", "UNAVAILABLE"]
+    timestamp: datetime
+
+
+class TelemetryBatchIngestRequest(BaseModel):
+    """A batch of telemetry records received from the SDK."""
+    records: List[TelemetryIngestRequest]

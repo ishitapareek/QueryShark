@@ -356,22 +356,23 @@ pip install -r backend/requirements.txt
 pip install -r frontend/requirements.txt
 ```
 
-### Step 2: Configure Environment (Optional)
-Copy `backend/.env.example` to `backend/.env` if database credentials differ from defaults:
+### Step 2: Configure Environment
+Copy the root `.env.example` to `.env` in the repository root and set your database credentials:
 ```env
 MYSQL_HOST=localhost
 MYSQL_PORT=3306
 MYSQL_USER=root
-MYSQL_PASSWORD=shreyansh
+MYSQL_PASSWORD=YOUR_PASSWORD
 MYSQL_DATABASE=queryshark_db
 SLOW_QUERY_THRESHOLD_MS=100.0
+QUERYSHARK_API_URL=http://localhost:8000/api/v1
 ```
 
 ### Step 3: Run the Test Suite
 ```bash
-python -m pytest
+python -m pytest tests backend/tests -v
 ```
-*All 11 unit and integration tests should pass.*
+*All root and backend unit/integration tests should pass.*
 
 ### Step 4: Launch the FastAPI Backend
 ```bash

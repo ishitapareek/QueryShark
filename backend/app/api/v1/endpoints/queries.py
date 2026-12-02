@@ -8,13 +8,34 @@ from app.models.query_model import (
     QueryRankingOption,
     BatchQueryExecuteResponse,
     BatchScriptExecuteRequest,
+    TelemetryIngestRequest,
 )
 from app.services.interceptor import QueryInterceptorService
 from app.services.sql_parser import SQLParserService
 from app.services.performance_schema import PerformanceSchemaService
 from app.db.connection import DatabasePool
 
+from datetime import timezone
+
+from app.models.query_model import TelemetryBatchIngestRequest
+
 router = APIRouter()
+
+_EFFECTIVE_UTC_EXPR = (
+    "CASE "
+    "WHEN is_utc = 1 OR telemetry_event_id IS NOT NULL THEN timestamp "
+    "ELSE DATE_SUB(timestamp, INTERVAL 330 MINUTE) "
+    "END"
+)
+
+
+def _attach_utc_timezone(records: List[dict]) -> List[dict]:
+    """Attach UTC tzinfo to naive DATETIME timestamps returned from MySQL."""
+    for record in records:
+        ts = record.get("timestamp")
+        if ts is not None and ts.tzinfo is None:
+            record["timestamp"] = ts.replace(tzinfo=timezone.utc)
+    return records
 
 @router.post("/execute", response_model=QueryExecuteResponse)
 def execute_query(payload: QueryExecuteRequest):
@@ -31,6 +52,143 @@ def execute_query(payload: QueryExecuteRequest):
         "rows_affected": rows_affected,
         "results": results,
         "error": error
+    }
+
+@router.post("/telemetry")
+def ingest_telemetry(payload: TelemetryIngestRequest):
+    """
+    Receives query telemetry from an external QueryShark SDK.
+    Does not execute the SQL statement again.
+    """
+
+    timestamp = (
+        payload.timestamp
+        .astimezone(timezone.utc)
+        .replace(tzinfo=None)
+    )
+
+    query = """
+        INSERT INTO QueryRuns (
+            sql_text,
+            current_schema,
+            duration_ms,
+            total_elapsed_ms,
+            status,
+            timestamp,
+            is_utc
+        )
+        VALUES (%s, %s, %s, %s, %s, %s, %s)
+    """
+
+    with DatabasePool.get_connection() as conn:
+        cursor = conn.cursor()
+
+        cursor.execute(
+            query,
+            (
+                payload.sql_text,
+                payload.current_schema,
+                payload.duration_ms,
+                payload.total_elapsed_ms,
+                payload.status,
+                timestamp,
+                1
+            )
+        )
+
+        query_id = cursor.lastrowid
+        conn.commit()
+        cursor.close()
+
+    return {
+        "message": "Telemetry received successfully",
+        "queryID": query_id
+    }
+
+
+@router.post("/telemetry/batch")
+def ingest_telemetry_batch(payload: TelemetryBatchIngestRequest):
+    """
+    Receives multiple telemetry records in one request.
+    Uses event IDs to prevent duplicate inserts during retries.
+    """
+
+    if not payload.records:
+        raise HTTPException(
+            status_code=400,
+            detail="At least one telemetry record is required."
+        )
+
+    if len(payload.records) > 500:
+        raise HTTPException(
+            status_code=400,
+            detail="Maximum batch size is 500 records."
+        )
+
+    insert_query = """
+        INSERT IGNORE INTO QueryRuns (
+            telemetry_event_id,
+            sql_text,
+            current_schema,
+            duration_ms,
+            total_elapsed_ms,
+            status,
+            timestamp,
+            is_utc
+        )
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+    """
+
+    values = []
+
+    for record in payload.records:
+
+        if not record.event_id:
+            raise HTTPException(
+                status_code=400,
+                detail="Every record must have an event_id."
+            )
+
+        timestamp = record.timestamp
+
+        if timestamp.tzinfo is None:
+            timestamp = timestamp.replace(tzinfo=timezone.utc)
+        else:
+            timestamp = timestamp.astimezone(timezone.utc)
+
+        timestamp = timestamp.replace(tzinfo=None)
+
+        values.append((
+            record.event_id,
+            record.sql_text,
+            record.current_schema,
+            record.duration_ms,
+            record.total_elapsed_ms,
+            record.status,
+            timestamp,
+            1
+        ))
+
+    with DatabasePool.get_connection() as conn:
+        cursor = conn.cursor()
+
+        try:
+            cursor.executemany(insert_query, values)
+            conn.commit()
+
+        except Exception:
+            conn.rollback()
+            raise
+
+        finally:
+            cursor.close()
+
+    return {
+        "message": "Telemetry batch processed successfully",
+        "processed_count": len(values),
+        "event_ids": [
+            record.event_id for record in payload.records
+        ]
     }
 
 @router.post("/upload-sql", response_model=BatchQueryExecuteResponse)
@@ -119,7 +277,7 @@ def get_queries(
     """
     Retrieves logged query runs with flexible ranking options and status filtering.
     """
-    base_query = """
+    base_query = f"""
         SELECT
             queryID,
             sql_text,
@@ -127,7 +285,7 @@ def get_queries(
             duration_ms,
             total_elapsed_ms,
             status,
-            timestamp
+            {_EFFECTIVE_UTC_EXPR} AS timestamp
         FROM QueryRuns
     """
 
@@ -139,13 +297,13 @@ def get_queries(
             conditions.append("status = %s")
             params.append(status.upper())
 
-    # Date/time filters
+    # Date/time filters (applied against effective UTC timestamp)
     if start_date:
-        conditions.append("timestamp >= %s")
+        conditions.append(f"{_EFFECTIVE_UTC_EXPR} >= %s")
         params.append(start_date)
 
     if end_date:
-        conditions.append("timestamp <= %s")
+        conditions.append(f"{_EFFECTIVE_UTC_EXPR} <= %s")
         params.append(end_date)
 
     # Database execution duration filters (NOT total elapsed time)
@@ -210,16 +368,16 @@ def get_queries(
         base_query += " ORDER BY duration_ms ASC, queryID DESC"
 
     elif rank_by == QueryRankingOption.TIMESTAMP_DESC:
-        base_query += " ORDER BY timestamp DESC, queryID DESC"
+        base_query += f" ORDER BY {_EFFECTIVE_UTC_EXPR} DESC, queryID DESC"
 
     elif rank_by == QueryRankingOption.TIMESTAMP_ASC:
-        base_query += " ORDER BY timestamp ASC, queryID ASC"
+        base_query += f" ORDER BY {_EFFECTIVE_UTC_EXPR} ASC, queryID ASC"
 
     elif rank_by == QueryRankingOption.STATUS:
-        base_query += " ORDER BY status DESC, timestamp DESC, queryID DESC"
+        base_query += f" ORDER BY status DESC, {_EFFECTIVE_UTC_EXPR} DESC, queryID DESC"
 
     else:
-        base_query += " ORDER BY timestamp DESC, queryID DESC"
+        base_query += f" ORDER BY {_EFFECTIVE_UTC_EXPR} DESC, queryID DESC"
 
     base_query += " LIMIT %s OFFSET %s"
     params.extend([limit, offset])
@@ -232,18 +390,25 @@ def get_queries(
         records = cursor.fetchall()
         cursor.close()
 
-    return records
+    return _attach_utc_timezone(records)
 
 @router.get("/slow", response_model=List[QueryRunRecord])
-def get_top_slow_queries(limit: int = Query(10, ge=1, le=100)):
+def get_top_slow_queries(limit: int = Query(10, ge=1, le=500)):
     """
     Retrieves the top slowest queries that breached the SLA threshold (>100ms).
     """
-    query = """
-    SELECT queryID, sql_text, current_schema, duration_ms, total_elapsed_ms, status, timestamp 
-    FROM QueryRuns 
-    WHERE status = 'SLOW' 
-    ORDER BY duration_ms DESC 
+    query = f"""
+    SELECT
+        queryID,
+        sql_text,
+        current_schema,
+        duration_ms,
+        total_elapsed_ms,
+        status,
+        {_EFFECTIVE_UTC_EXPR} AS timestamp
+    FROM QueryRuns
+    WHERE status = 'SLOW'
+    ORDER BY duration_ms DESC, queryID DESC
     LIMIT %s
     """
     with DatabasePool.get_connection() as conn:
@@ -251,7 +416,8 @@ def get_top_slow_queries(limit: int = Query(10, ge=1, le=100)):
         cursor.execute(query, (limit,))
         records = cursor.fetchall()
         cursor.close()
-    return records
+
+    return _attach_utc_timezone(records)
 
 @router.get("/summary", response_model=QuerySummaryStats)
 def get_summary_stats():

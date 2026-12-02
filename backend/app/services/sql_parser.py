@@ -1,4 +1,3 @@
-import re
 from typing import List, Dict, Any
 from app.models.query_model import QueryRankingOption
 

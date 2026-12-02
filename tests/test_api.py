@@ -1,3 +1,4 @@
+import csv
 import io
 import pytest
 from fastapi.testclient import TestClient
@@ -61,7 +62,35 @@ def test_get_queries_and_summary():
     assert "total_queries" in res_summary.json()
 
 def test_export_csv():
+    exec_res = client.post(
+        "/api/v1/queries/execute",
+        json={"sql_query": "SELECT 456 AS csv_check;", "schema_name": "default"},
+    )
+    assert exec_res.status_code == 200
+    record = exec_res.json()["query_record"]
+
     response = client.get("/api/v1/export/csv")
     assert response.status_code == 200
     assert "text/csv" in response.headers.get("content-type", "")
-    assert "Query ID,SQL Query,Schema,Duration (ms),Total Elapsed (ms),Status,Timestamp" in response.text
+
+    reader = csv.DictReader(io.StringIO(response.text))
+    assert reader.fieldnames == [
+        "Query ID",
+        "SQL Query",
+        "Schema",
+        "Duration (ms)",
+        "Total Elapsed (ms)",
+        "Status",
+        "Timestamp",
+    ]
+
+    matched = next(
+        (row for row in reader if row["Query ID"] == str(record["queryID"])),
+        None,
+    )
+    assert matched is not None
+    assert matched["SQL Query"] == "SELECT 456 AS csv_check;"
+    assert matched["Schema"] == record["current_schema"]
+    assert matched["Status"] == record["status"]
+    assert float(matched["Duration (ms)"]) == pytest.approx(record["duration_ms"])
+    assert float(matched["Total Elapsed (ms)"]) == pytest.approx(record["total_elapsed_ms"])
