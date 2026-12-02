@@ -64,4 +64,4 @@ def test_export_csv():
     response = client.get("/api/v1/export/csv")
     assert response.status_code == 200
     assert "text/csv" in response.headers.get("content-type", "")
-    assert "Query ID,SQL Query,Schema,Duration (ms),Status,Timestamp" in response.text
+    assert "Query ID,SQL Query,Schema,Duration (ms),Total Elapsed (ms),Status,Timestamp" in response.text
