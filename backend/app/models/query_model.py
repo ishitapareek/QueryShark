@@ -116,3 +116,47 @@ class TelemetryIngestRequest(BaseModel):
 class TelemetryBatchIngestRequest(BaseModel):
     """A batch of telemetry records received from the SDK."""
     records: List[TelemetryIngestRequest]
+
+
+class OptimizationSuggestion(BaseModel):
+    """Actionable optimization recommendation for a SQL query."""
+    category: str
+    severity: Literal["HIGH", "MEDIUM", "LOW", "INFO"]
+    title: str
+    explanation: str
+    recommendation: str
+    suggested_sql: Optional[str] = None
+
+
+class ExplainTableMetrics(BaseModel):
+    """Parsed execution metrics for a single table from MySQL EXPLAIN FORMAT=JSON."""
+    table_name: str
+    access_type: str
+    key: Optional[str] = None
+    possible_keys: List[str] = Field(default_factory=list)
+    rows_examined: int = 0
+    filtered: float = 100.0
+    using_filesort: bool = False
+    using_temporary: bool = False
+    attached_condition: Optional[str] = None
+
+
+class QueryOptimizeRequest(BaseModel):
+    """Payload to analyze and generate optimization advice for an arbitrary SQL query."""
+    sql_query: str = Field(..., min_length=1, description="SQL query to analyze")
+    schema_name: Optional[str] = Field("default", description="Target database schema")
+    query_id: Optional[int] = Field(default=None, description="Optional QueryRuns ID")
+
+
+class QueryOptimizeResponse(BaseModel):
+    """Complete hybrid optimization report combining MySQL EXPLAIN and static SQL rules."""
+    query_id: Optional[int] = None
+    sql_query: str
+    schema_name: str
+    explain_available: bool
+    explain_error: Optional[str] = None
+    query_cost: Optional[float] = None
+    explain_tables: List[ExplainTableMetrics] = Field(default_factory=list)
+    recommended_indexes: List[str] = Field(default_factory=list)
+    suggestions: List[OptimizationSuggestion] = Field(default_factory=list)
+    summary: str

@@ -9,10 +9,13 @@ from app.models.query_model import (
     BatchQueryExecuteResponse,
     BatchScriptExecuteRequest,
     TelemetryIngestRequest,
+    QueryOptimizeRequest,
+    QueryOptimizeResponse,
 )
 from app.services.interceptor import QueryInterceptorService
 from app.services.sql_parser import SQLParserService
 from app.services.performance_schema import PerformanceSchemaService
+from app.services.query_optimizer import QueryOptimizerService
 from app.db.connection import DatabasePool
 
 from datetime import timezone
@@ -479,3 +482,41 @@ def get_performance_schema_metrics(limit: int = Query(10, ge=1, le=50)):
         "performance_schema_enabled": is_active,
         "top_digests": records
     }
+
+
+@router.post("/optimize", response_model=QueryOptimizeResponse)
+def optimize_sql_query(payload: QueryOptimizeRequest):
+    """
+    Analyzes an arbitrary SQL query using live MySQL EXPLAIN FORMAT=JSON
+    and deterministic anti-pattern rules to suggest actionable optimizations.
+    """
+    return QueryOptimizerService.analyze_query(
+        sql_query=payload.sql_query,
+        schema_name=payload.schema_name or "default",
+        query_id=payload.query_id,
+    )
+
+
+@router.get("/{query_id}/optimize", response_model=QueryOptimizeResponse)
+def optimize_logged_query(query_id: int):
+    """
+    Looks up a logged QueryRuns record by queryID and runs hybrid
+    EXPLAIN + static anti-pattern optimization analysis on it.
+    """
+    with DatabasePool.get_connection() as conn:
+        cursor = conn.cursor(dictionary=True)
+        cursor.execute(
+            "SELECT queryID, sql_text, current_schema FROM QueryRuns WHERE queryID = %s",
+            (query_id,),
+        )
+        row = cursor.fetchone()
+        cursor.close()
+
+    if not row:
+        raise HTTPException(status_code=404, detail=f"QueryRun {query_id} not found.")
+
+    return QueryOptimizerService.analyze_query(
+        sql_query=row["sql_text"],
+        schema_name=row.get("current_schema") or "default",
+        query_id=row["queryID"],
+    )
