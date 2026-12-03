@@ -1,6 +1,6 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, List, Optional
+from typing import Any, List, Optional, Literal
 from pydantic import BaseModel, Field, ConfigDict
 
 class QueryRankingOption(str, Enum):
@@ -55,7 +55,9 @@ class BatchStatementResult(BaseModel):
     status: str
     rows_affected: int = 0
     error: Optional[str] = Field(default=None, description="Error message if execution failed")
-    timestamp: datetime = Field(default_factory=datetime.now)
+    timestamp: datetime = Field(
+        default_factory=lambda: datetime.now(timezone.utc).replace(tzinfo=None)
+    )
     queryID: Optional[int] = None
 
 class BatchExecutionSummary(BaseModel):
@@ -98,3 +100,63 @@ class QuerySummaryStats(BaseModel):
     fast_queries: int
     avg_duration_ms: float
     slow_percentage: float
+
+
+class TelemetryIngestRequest(BaseModel):
+    """Telemetry received from an external QueryShark SDK."""
+    event_id: Optional[str] = None
+    sql_text: str
+    current_schema: str = "default"
+    duration_ms: Optional[float] = None
+    total_elapsed_ms: Optional[float] = None
+    status: Literal["FAST", "SLOW", "ERROR", "UNAVAILABLE"]
+    timestamp: datetime
+
+
+class TelemetryBatchIngestRequest(BaseModel):
+    """A batch of telemetry records received from the SDK."""
+    records: List[TelemetryIngestRequest]
+
+
+class OptimizationSuggestion(BaseModel):
+    """Actionable optimization recommendation for a SQL query."""
+    category: str
+    severity: Literal["HIGH", "MEDIUM", "LOW", "INFO"]
+    title: str
+    explanation: str
+    recommendation: str
+    suggested_sql: Optional[str] = None
+
+
+class ExplainTableMetrics(BaseModel):
+    """Parsed execution metrics for a single table from MySQL EXPLAIN FORMAT=JSON."""
+    table_name: str
+    access_type: str
+    key: Optional[str] = None
+    possible_keys: List[str] = Field(default_factory=list)
+    rows_examined: int = 0
+    filtered: float = 100.0
+    using_filesort: bool = False
+    using_temporary: bool = False
+    attached_condition: Optional[str] = None
+
+
+class QueryOptimizeRequest(BaseModel):
+    """Payload to analyze and generate optimization advice for an arbitrary SQL query."""
+    sql_query: str = Field(..., min_length=1, description="SQL query to analyze")
+    schema_name: Optional[str] = Field("default", description="Target database schema")
+    query_id: Optional[int] = Field(default=None, description="Optional QueryRuns ID")
+
+
+class QueryOptimizeResponse(BaseModel):
+    """Complete hybrid optimization report combining MySQL EXPLAIN and static SQL rules."""
+    query_id: Optional[int] = None
+    sql_query: str
+    schema_name: str
+    explain_available: bool
+    explain_error: Optional[str] = None
+    query_cost: Optional[float] = None
+    explain_tables: List[ExplainTableMetrics] = Field(default_factory=list)
+    recommended_indexes: List[str] = Field(default_factory=list)
+    suggestions: List[OptimizationSuggestion] = Field(default_factory=list)
+    summary: str
